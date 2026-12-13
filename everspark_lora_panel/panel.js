@@ -209,9 +209,10 @@
       }
       if (!checkpoint) actions.append(menu);
       actions.append(close);
-      heading.append(create("h3", value(row.lora_name)), actions);
+      heading.append(create("h3", value(row.title)), actions);
       const info = create("dl");
       for (const [key, label] of [
+        ["lora_name", words("Original model name", "模型原名")],
         ["id", words("Note", "笔记")], ["lora_version", words("Version", "版本")],
         ["category", words("Category", "分类")],
         ["model_support", modelText], ["effect", checkpoint ? words("Style", "风格") : words("Effect", "效果")],
@@ -260,7 +261,7 @@
         gallery.setAttribute("aria-label", words("Model images", "模型图片"));
         for (let index = 0; index < row.preview_count; index++) {
           const image = create("img");
-          image.alt = `${value(row.lora_name)} (${index + 1} / ${row.preview_count})`;
+          image.alt = `${value(row.title)} (${index + 1} / ${row.preview_count})`;
           image.loading = "lazy";
           image.onerror = () => image.replaceWith(create("p", words("Image could not be loaded.", "图片无法加载。"), "section-copy"));
           image.src = media(row, `preview:${index}`);
@@ -268,7 +269,7 @@
         }
         detail.append(gallery);
       } else {
-        attachPicture(detail, row, "preview", value(row.lora_name));
+        attachPicture(detail, row, "preview", value(row.title));
       }
       detail.append(source);
       detail.showModal();
@@ -352,7 +353,7 @@
 
       const columns = [
         ...(state.showPreview ? [words("Preview", "预览")] : []),
-        words("Model", "模型"), ...(checkpoint ? [modelText, words("Category", "分类"), words("Style", "风格"), loadedText]
+        words("Filename", "文件名"), ...(checkpoint ? [modelText, words("Category", "分类"), words("Style", "风格"), loadedText]
           : [words("Category", "分类"), modelText, loadedText, words("Effect", "效果")]),
       ];
       header.replaceChildren(...columns.map((caption) => {
@@ -367,7 +368,7 @@
           const cell = line.insertCell();
           if (row.thumbnail || row.preview) {
             const button = create("button", "", "lora-catalog-preview");
-            button.setAttribute("aria-label", words("Open ", "打开 ") + value(row.lora_name));
+            button.setAttribute("aria-label", words("Open ", "打开 ") + value(row.title));
             attachPicture(button, row, "thumbnail", "");
             button.onclick = () => show(row);
             button.onpointerenter = (event) => {
@@ -386,7 +387,7 @@
             cell.append(button);
           } else cell.textContent = "—";
         }
-        const name = create("button", value(row.lora_name), "ghost-button");
+        const name = create("button", value(row.title), "ghost-button");
         name.onclick = () => show(row);
         line.insertCell().append(name);
         const stateText = loaded(row) ? (checkpoint ? loadedText : words("Loaded", "已加载")) : "—";
@@ -411,7 +412,7 @@
     const dialog = create("dialog", "", "lora-catalog-dialog lora-delete-dialog");
     const title = create("h3", words("Delete LoRA permanently?", "永久删除 LoRA？"));
     dialog.setAttribute("aria-label", title.textContent);
-    const name = create("p", value(row.lora_name));
+    const name = create("p", value(row.title));
     const summary = create("p", words("Checking files…", "正在核对文件…"), "section-copy");
     summary.setAttribute("role", "status");
     const cancel = create("button", words("Cancel", "取消"), "ghost-button");
