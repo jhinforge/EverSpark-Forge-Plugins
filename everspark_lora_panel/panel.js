@@ -41,6 +41,105 @@
     loadNext();
   }
 
+  const modelApi = "/api/plugins/lora/models/";
+  const civitaiPage = /^https:\/\/(?:www\.)?civitai\.(?:com|red)\/models\/\d+/i;
+  const postModel = (api, action, body) => api(modelApi + action, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+  });
+
+  async function archiveModel(api, library, id, source, feedback) {
+    const labels = {
+      choosing: words("Choose a local model file…", "请选择本地模型文件…"),
+      downloading: words("Downloading and checking the Civitai weights…", "正在下载并校验 Civitai 权重…"),
+      uploading: words("Uploading model weights…", "正在上传模型权重…"),
+      verifying: words("Verifying the cloud copy…", "正在校验云端文件…"),
+    };
+    feedback.textContent = labels[source === "local" ? "choosing" : "downloading"];
+    let job = await postModel(api, "upload", {library, id, source});
+    while (job.stage in labels) {
+      feedback.textContent = labels[job.stage];
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      job = await api(modelApi + "upload?" + new URLSearchParams({job_id: job.job_id}));
+    }
+    if (job.stage === "failed") throw new Error(job.error);
+    feedback.textContent = job.cancelled ? words("File selection cancelled.", "已取消选择文件。")
+      : words(`Archived to ${job.destination}`, `已归档至 ${job.destination}`);
+    if (job.cleanup_pending) {
+      feedback.textContent += words(" · Temporary file could not be removed", " · 临时文件未能清理");
+    }
+    return !job.cancelled;
+  }
+
+  async function openUploadSettings(root, api) {
+    const dialog = create("dialog", "", "lora-catalog-dialog lora-catalog-import");
+    const form = create("form");
+    const heading = create("div", "", "section-toolbar");
+    const close = create("button", words("Close", "关闭"), "ghost-button");
+    heading.append(create("h3", words("Model upload settings", "模型上传设置")), close);
+    close.onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    const feedback = create("p", words("Loading cloud connections…", "正在读取云端连接…"), "section-copy");
+    feedback.setAttribute("role", "status");
+    form.append(heading, feedback);
+    dialog.append(form);
+    root.append(dialog);
+    dialog.showModal();
+    try {
+      const data = await api(modelApi + "settings");
+      const grid = create("div", "", "lora-catalog-import-fields");
+      const inputs = {};
+      for (const [kind, label] of [["lora", "LoRA"], ["checkpoints", "Checkpoints"]]) {
+        const saved = data.targets[kind] || "";
+        const separator = saved.indexOf(":");
+        const savedRemote = separator < 0 ? "" : saved.slice(0, separator);
+        const select = create("select");
+        const remote = create("label", words(`${label} connection`, `${label} 连接`));
+        select.add(new Option(words("Select a cloud connection", "请选择云端连接"), ""));
+        for (const name of data.remotes) select.add(new Option(name, name));
+        if (savedRemote && !data.remotes.includes(savedRemote)) {
+          select.add(new Option(words(`${savedRemote} (unavailable)`, `${savedRemote}（不可用）`), savedRemote));
+        }
+        select.value = savedRemote;
+        remote.append(select);
+        const folder = create("label", words(`${label} bucket / directory`, `${label} 桶名 / 目录`));
+        const input = create("input");
+        input.value = separator < 0 ? "" : saved.slice(separator + 1);
+        input.placeholder = "bucket/models/" + kind;
+        input.spellcheck = false;
+        folder.append(input);
+        grid.append(remote, folder);
+        inputs[kind] = [select, input];
+      }
+      const save = create("button", words("Save upload destinations", "保存上传目标"), "primary-button");
+      save.type = "submit";
+      form.insertBefore(grid, feedback);
+      form.append(save);
+      feedback.textContent = data.remotes.length ? "" : words(
+        "Enable an imported connection in Cloud storage first.", "请先在云端存储中启用已导入的连接。");
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        const targets = {};
+        for (const [kind, [remote, dir]] of Object.entries(inputs)) {
+          if (Boolean(remote.value) !== Boolean(dir.value.trim())) {
+            feedback.textContent = words(`Choose both a connection and a directory for ${kind}, or clear both.`,
+              `请同时填写 ${kind} 的连接和目录，或将两项都清空。`);
+            return;
+          }
+          targets[kind] = remote.value ? `${remote.value}:${dir.value.trim()}` : "";
+        }
+        save.disabled = true;
+        try {
+          await postModel(api, "settings", targets);
+          feedback.textContent = words("Upload destinations saved.", "上传目标已保存。");
+        } catch (error) {
+          feedback.textContent = error.message;
+        } finally { save.disabled = false; }
+      };
+    } catch (error) {
+      feedback.textContent = error.message;
+    }
+  }
+
   function describe(row, checkpoint) {
     const categories = category(row);
     const support = models(row);
@@ -69,7 +168,7 @@
     return state;
   }
 
-  function mount(root, items, api, canImport, canDelete, checkpoint, panelRoot = root) {
+  function mount(root, items, api, canImport, canDelete, checkpoint, panelRoot = root, canUpload = false) {
     const key = checkpoint ? storageKey + "-checkpoints" : storageKey;
     const entries = items.map((row) => describe(checkpoint ? {
       ...row, library: "checkpoints", lora_name: row.model_name, lora_version: row.model_version,
@@ -172,7 +271,7 @@
         start.disabled = true;
         try {
           const {categories} = await api("/api/plugins/lora/import/schema");
-          showImport(panelRoot, api, categories);
+          showImport(panelRoot, api, categories, canUpload);
         } catch (error) {
           status.textContent = error.message;
         } finally {
@@ -195,19 +294,42 @@
       const actions = create("div", "", "lora-detail-actions");
       const menu = create("details", "", "lora-detail-menu");
       const trigger = create("summary", words("More actions ⋯", "更多操作 ⋯"), "ghost-button");
-      menu.append(trigger);
+      const menuItems = create("div", "", "lora-detail-menu-item");
+      menu.append(trigger, menuItems);
+      const feedback = create("p", "", "section-copy");
+      feedback.setAttribute("role", "status");
+      if (canUpload) {
+        const upload = (label, source) => {
+          const button = create("button", label, "ghost-button");
+          button.onclick = async () => {
+            menu.open = false;
+            trigger.hidden = close.disabled = true;
+            try {
+              await archiveModel(api, checkpoint ? "checkpoints" : "lora", row.id, source, feedback);
+            } catch (error) {
+              feedback.textContent = error.message;
+            } finally { trigger.hidden = close.disabled = false; }
+          };
+          menuItems.append(button);
+        };
+        upload(words("Upload local model file…", "上传本地模型文件…"), "local");
+        if (civitaiPage.test(value(row.download_url))) {
+          upload(words("Download and archive from Civitai", "从 Civitai 下载并上传"), "civitai");
+        }
+      }
+      detail.oncancel = (event) => { if (close.disabled) event.preventDefault(); };
       if (canDelete) {
-        const remove = create("button", words("Delete permanently…", "永久删除…"), "ghost-button lora-danger-action lora-detail-menu-item");
+        const remove = create("button", words("Delete permanently…", "永久删除…"), "ghost-button lora-danger-action");
         remove.onclick = () => {
           menu.open = false;
           void confirmDeletion(panelRoot, detail, row, api);
         };
-        menu.append(remove);
-      } else {
-        menu.append(create("p", words("Update and restart the EverSpark Forge client to enable deletion.",
-          "更新并重启 EverSpark Forge 客户端后，即可使用永久删除。"), "lora-detail-menu-item"));
+        menuItems.append(remove);
+      } else if (!checkpoint) {
+        menuItems.append(create("p", words("Update and restart the EverSpark Forge client to enable deletion.",
+          "更新并重启 EverSpark Forge 客户端后，即可使用永久删除。")));
       }
-      if (!checkpoint) actions.append(menu);
+      if (!checkpoint || canUpload) actions.append(menu);
       actions.append(close);
       heading.append(create("h3", value(row.title)), actions);
       const info = create("dl");
@@ -254,7 +376,7 @@
           raw.textContent = words("Could not read this note.", "无法读取该笔记。");
         }
       };
-      detail.replaceChildren(heading, info);
+      detail.replaceChildren(heading, feedback, info);
       if (row.preview_count > 1) {
         const gallery = create("div", "", "lora-catalog-gallery");
         gallery.setAttribute("role", "group");
@@ -479,14 +601,19 @@
     }
   }
 
-  function showImport(root, api, categories) {
+  function showImport(root, api, categories, canUpload) {
     const dialog = create("dialog", "", "lora-catalog-dialog lora-catalog-import");
     const form = create("form");
     const heading = create("div", "", "section-toolbar");
     const close = create("button", words("Close", "关闭"), "ghost-button");
     heading.append(create("h3", words("Add LoRA", "录入 LoRA")), close);
     close.onclick = () => dialog.close();
-    dialog.onclose = () => dialog.remove();
+    let savedNote;
+    let uploadSource;
+    dialog.onclose = () => {
+      dialog.remove();
+      if (savedNote) void window.EverSparkLoraCatalog.mount(root, api).catch(() => {});
+    };
 
     const mode = create("select");
     mode.setAttribute("aria-label", words("Import mode", "录入方式"));
@@ -546,7 +673,19 @@
     feedback.setAttribute("role", "status");
     const save = create("button", words("Save to catalog", "确认入库"), "primary-button");
     save.type = "submit";
+    const saveAndUpload = create("button", words("Save and upload model", "入库并上传模型"), "primary-button");
+    saveAndUpload.type = "submit";
+    saveAndUpload.hidden = true;
     let busy = false;
+    let fetchedLink;
+
+    function updateUploadButton() {
+      const local = mode.value === "manual";
+      saveAndUpload.hidden = !canUpload || (!local && !civitaiPage.test(inputs.download_url.value.trim()));
+      saveAndUpload.textContent = local ? words("Save and upload local model", "入库并上传本地模型")
+        : words("Save and upload model", "入库并上传模型");
+    }
+    inputs.download_url.oninput = () => { fetchedLink = undefined; updateUploadButton(); };
 
     function post(path, payload) {
       return api("/api/plugins/lora/import/" + path, {
@@ -555,11 +694,13 @@
     }
     function setBusy(flag) {
       busy = flag;
-      for (const button of [save, lookup, close, settings, mode]) button.disabled = flag;
+      for (const button of [save, saveAndUpload, close]) button.disabled = flag;
+      for (const button of [lookup, settings, mode]) button.disabled = flag || Boolean(savedNote);
     }
     mode.onchange = () => {
       source.hidden = mode.value !== "civitai";
       previews.replaceChildren();
+      updateUploadButton();
     };
     lookup.onclick = async () => {
       setBusy(true);
@@ -571,6 +712,8 @@
           if (name !== "category" || value) inputs[name].value = value;
         }
         previews.replaceChildren();
+        fetchedLink = result.model_url;
+        updateUploadButton();
         result.previews.forEach((address, index) => {
           const tile = create("label");
           const image = create("img");
@@ -596,6 +739,16 @@
     form.onsubmit = async (event) => {
       event.preventDefault();
       if (busy) return;
+      const wantsUpload = event.submitter === saveAndUpload;
+      if (savedNote) {
+        setBusy(true);
+        try {
+          saveAndUpload.hidden = await archiveModel(api, "lora", savedNote, uploadSource, feedback);
+        } catch (error) {
+          feedback.textContent = words(`Note saved. ${error.message}`, `笔记已入库。${error.message}`);
+        } finally { setBusy(false); }
+        return;
+      }
       const selected = [...previews.querySelectorAll("input:checked")].map((input) => ({url: input.value}));
       const localFiles = [...files.files];
       if (!selected.length && !localFiles.length) {
@@ -620,22 +773,29 @@
           selected.push({data});
         }
         const {title, ...fields} = Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.value]));
+        uploadSource = mode.value === "civitai" ? "civitai" : "local";
+        if (wantsUpload && uploadSource === "civitai" && fetchedLink) fields.download_url = fetchedLink;
         const saved = await post("commit", {title, fields, images: selected, approve_similar: approve.checked});
-        try {
-          await window.EverSparkLoraCatalog.mount(root, api);
-          root.querySelector(".lora-catalog-import-actions button")?.focus();
-        } catch (_) {
-          feedback.textContent = words(`Saved ${saved.note}. Reopen the panel to refresh.`, `已入库 ${saved.note}，重新打开面板可刷新。`);
-          save.hidden = true;
+        savedNote = saved.note;
+        if (!wantsUpload) {
+          dialog.close();
+          return;
         }
+        for (const input of form.querySelectorAll("input, select, textarea")) input.disabled = true;
+        save.hidden = true;
+        saveAndUpload.textContent = words("Retry model upload", "重试模型上传");
+        saveAndUpload.hidden = await archiveModel(api, "lora", savedNote, uploadSource, feedback);
       } catch (error) {
-        feedback.textContent = error.message;
+        feedback.textContent = savedNote ? words(`Note saved. ${error.message}`, `笔记已入库。${error.message}`) : error.message;
       } finally {
         setBusy(false);
       }
     };
     dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
-    form.append(mode, source, grid, local, previews, approval, feedback, save);
+    const actions = create("div", "", "lora-delete-actions");
+    actions.append(save, saveAndUpload);
+    form.append(mode, source, grid, local, previews, approval, feedback, actions);
+    updateUploadButton();
     dialog.append(heading, form);
     root.append(dialog);
     dialog.showModal();
@@ -667,7 +827,14 @@
       const feedback = create("p", "", "section-copy");
       feedback.setAttribute("role", "status");
       const content = create("div");
-      bar.append(tabs, rebuild);
+      const operations = create("div", "", "lora-library-tabs");
+      if (initial.can_upload_models) {
+        const configure = create("button", words("Model upload settings", "模型上传设置"), "ghost-button");
+        configure.onclick = () => void openUploadSettings(root, api);
+        operations.append(configure);
+      }
+      operations.append(rebuild);
+      bar.append(tabs, operations);
       root.replaceChildren(bar, feedback, content);
       let turn = 0;
 
@@ -691,7 +858,7 @@
             return;
           }
           rebuild.disabled = !data.can_rebuild;
-          mount(content, data.items, api, data.can_import, data.can_delete, kind === "checkpoints", root);
+          mount(content, data.items, api, data.can_import, data.can_delete, kind === "checkpoints", root, data.can_upload_models);
         } catch (error) {
           if (ticket === turn) feedback.textContent = error.message;
         }

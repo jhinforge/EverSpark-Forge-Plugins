@@ -66,7 +66,11 @@ def fetch_fields(url, token):
         except ValueError:
             continue
     title = re.sub(r'[\\/:*?"<>|\[\]#\x00-\x1f]', "_", fields["title"]).strip(" .")[:100]
-    return {"fields": {name: fields[name] for name in FIELDS}, "title": title, "previews": list(dict.fromkeys(previews))[:MAX_IMAGES]}
+    return {
+        "fields": {name: fields[name] for name in FIELDS}, "title": title,
+        "previews": list(dict.fromkeys(previews))[:MAX_IMAGES],
+        "model_url": f"https://civitai.com/models/{model_id}?modelVersionId={version['id']}" if version.get("id") else fields["download_url"],
+    }
 
 
 def fields_for_commit(payload):

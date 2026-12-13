@@ -81,10 +81,16 @@ button.lora-catalog-stat:is(:hover, [aria-pressed="true"]) { border-color: var(-
   z-index: 1;
   right: 0;
   top: calc(100% + .35rem);
+  display: grid;
+  gap: .3rem;
+  padding: .35rem;
+  border: 1px solid var(--line, #343b45);
+  border-radius: .5rem;
   background: #171b23;
 }
-.lora-detail-menu > button { white-space: nowrap; }
-.lora-detail-menu > p {
+.lora-detail-menu:not([open]) > .lora-detail-menu-item { display: none; }
+.lora-detail-menu-item > button { white-space: nowrap; }
+.lora-detail-menu-item > p {
   width: min(15rem, calc(100vw - 4rem));
   margin: 0;
   padding: .65rem;
