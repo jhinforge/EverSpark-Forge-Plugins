@@ -171,4 +171,7 @@ def commit(config, payload):
         )
         if result.returncode:
             raise ValueError(result.stdout.strip() or "LoRA 入库进程运行失败。")
-        return {"note": (Path(record["category"]) / (record["title"] + ".md")).as_posix()}
+    return {
+        "note": (Path(record["category"]) / (record["title"] + ".md")).as_posix(),
+        "preview_cleanup": "done",
+    }

@@ -32,9 +32,14 @@ class WeightDownloadTests(unittest.TestCase):
             model_download.civitai, "fetch_model_data", return_value=model
         ), patch.object(model_download, "build_opener") as opener:
             opener.return_value.open.return_value = response
-            path, actual = model_download.download(url, Path(directory), "secret")
+            updates = []
+            path, actual = model_download.download_with_progress(
+                url, Path(directory), "secret", lambda *snapshot: updates.append(snapshot),
+            )
             self.assertEqual(path.read_bytes(), weights)
             self.assertEqual(actual, digest)
+            self.assertEqual(updates[0], (0, len(weights), 0))
+            self.assertEqual(updates[-1], (len(weights), len(weights), 0))
             self.assertEqual(model_download.download(url, Path(directory), "secret"), (path, digest))
             opener.return_value.open.assert_called_once()
 

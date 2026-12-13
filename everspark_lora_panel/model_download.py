@@ -4,6 +4,7 @@ from http.client import HTTPException
 import os
 import re
 from pathlib import Path
+from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -50,7 +51,7 @@ def _hash(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def download(model_url, temp, token):
+def download_with_progress(model_url, temp, token, progress=None):
     validated_url(model_url)
     partial = None
     try:
@@ -84,10 +85,20 @@ def download(model_url, temp, token):
             total = response.headers.get("Content-Length", "")
             if response.status != 200 or kind.startswith("text/") or kind == "application/json":
                 raise ValueError("Civitai 未返回模型权重文件。")
-            while block := response.read(CHUNK):
+            total_bytes = int(total) if total.isdecimal() else None
+            last_time, last_size = monotonic(), 0
+            if progress:
+                progress(0, total_bytes, 0)
+            while block := response.read1(CHUNK):
                 digest.update(block)
                 output.write(block)
                 size += len(block)
+                now = monotonic()
+                if progress and now - last_time >= 0.5:
+                    progress(size, total_bytes, (size - last_size) / (now - last_time))
+                    last_time, last_size = now, size
+        if progress:
+            progress(size, total_bytes, 0)
         actual = digest.hexdigest()
         if not size or (total.isdecimal() and size != int(total)) or (expected and actual != expected):
             raise ValueError("Civitai 权重下载不完整或校验失败。")
@@ -102,3 +113,7 @@ def download(model_url, temp, token):
     finally:
         if partial is not None:
             partial.unlink(missing_ok=True)
+
+
+# Keep the entry point used by older clients.
+download = download_with_progress

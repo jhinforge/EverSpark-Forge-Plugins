@@ -104,3 +104,12 @@ button.lora-catalog-stat:is(:hover, [aria-pressed="true"]) { border-color: var(-
 .lora-library-toolbar, .lora-library-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .lora-library-toolbar { justify-content: space-between; margin-bottom: .75rem; }
 .lora-library-tabs [aria-pressed="true"] { background: var(--primary-soft, #ffffff18); border-color: var(--border-accent, #8e9cff); }
+
+.lora-transfer {
+  display: grid;
+  gap: .3rem;
+  min-width: 0;
+}
+.lora-transfer p { margin: 0; overflow-wrap: anywhere; }
+.lora-transfer p:empty, .lora-transfer [hidden] { display: none; }
+.lora-transfer progress { width: 100%; accent-color: var(--primary, #8e9cff); }

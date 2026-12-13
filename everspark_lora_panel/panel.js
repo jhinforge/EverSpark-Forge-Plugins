@@ -47,27 +47,79 @@
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
   });
 
+  function makeTransferFeedback() {
+    const box = create("div", "", "lora-transfer");
+    const status = create("p", "", "section-copy");
+    status.setAttribute("role", "status");
+    const bar = create("progress");
+    const metrics = create("p", "", "section-copy");
+    const cleanup = create("p", "", "section-copy");
+    cleanup.setAttribute("role", "status");
+    bar.hidden = metrics.hidden = cleanup.hidden = true;
+    box.append(status, bar, metrics, cleanup);
+    return {box, status, bar, metrics, cleanup};
+  }
+
+  function transferSize(bytes) {
+    for (const [scale, unit] of [[1e9, "GB"], [1e6, "MB"], [1e3, "KB"]]) {
+      if (bytes >= scale) return `${(bytes / scale).toFixed(1)} ${unit}`;
+    }
+    return `${bytes} B`;
+  }
+
   async function archiveModel(api, library, id, source, feedback) {
+    const {status, bar, metrics, cleanup} = feedback;
+    cleanup.hidden = true;
     const labels = {
       choosing: words("Choose a local model file…", "请选择本地模型文件…"),
-      downloading: words("Downloading and checking the Civitai weights…", "正在下载并校验 Civitai 权重…"),
-      uploading: words("Uploading model weights…", "正在上传模型权重…"),
+      downloading: words("Downloading model weights", "正在下载模型权重"),
+      uploading: words("Uploading model weights", "正在上传模型权重"),
       verifying: words("Verifying the cloud copy…", "正在校验云端文件…"),
+      cleaning: words("Removing temporary model weights…", "正在清理临时模型文件…"),
     };
-    feedback.textContent = labels[source === "local" ? "choosing" : "downloading"];
-    let job = await postModel(api, "upload", {library, id, source});
-    while (job.stage in labels) {
-      feedback.textContent = labels[job.stage];
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      job = await api(modelApi + "upload?" + new URLSearchParams({job_id: job.job_id}));
+    function render(job) {
+      const transferring = job.stage === "downloading" || job.stage === "uploading";
+      const label = job.stage === "uploading" && job.remote
+        ? words(`Uploading to ${job.remote}`, `正在上传到 ${job.remote}`) : labels[job.stage];
+      status.textContent = label;
+      bar.hidden = job.stage === "choosing";
+      bar.removeAttribute("value");
+      bar.setAttribute("aria-label", label);
+      metrics.hidden = true;
+      if (!transferring || !job.progress || !Number.isFinite(job.progress.bytes)) return;
+      const {bytes, total_bytes: total, bytes_per_second: speed} = job.progress;
+      let amount = transferSize(bytes);
+      if (Number.isFinite(total) && total > 0) {
+        bar.max = total;
+        bar.value = Math.min(bytes, total);
+        status.textContent += ` · ${Math.floor(bar.value / total * 100)}%`;
+        amount += ` / ${transferSize(total)}`;
+      }
+      metrics.textContent = speed > 0 ? `${amount} · ${transferSize(speed)}/s` : amount;
+      metrics.hidden = false;
     }
-    if (job.stage === "failed") throw new Error(job.error);
-    feedback.textContent = job.cancelled ? words("File selection cancelled.", "已取消选择文件。")
-      : words(`Archived to ${job.destination}`, `已归档至 ${job.destination}`);
-    if (job.cleanup_pending) {
-      feedback.textContent += words(" · Temporary file could not be removed", " · 临时文件未能清理");
+    render({stage: source === "local" ? "choosing" : "downloading"});
+    try {
+      let job = await postModel(api, "upload", {library, id, source});
+      while (Object.hasOwn(labels, job.stage)) {
+        render(job);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        job = await api(modelApi + "upload?" + new URLSearchParams({job_id: job.job_id}));
+      }
+      if (job.stage === "failed") throw new Error(job.error);
+      status.textContent = job.cancelled ? words("File selection cancelled.", "已取消选择文件。")
+        : words(`Archived to ${job.destination}`, `已归档至 ${job.destination}`);
+      if (job.cleanup === "done" || (source === "civitai" && !job.cancelled && !job.cleanup_pending && !job.cleanup)) {
+        cleanup.textContent = words("Temporary model weights removed.", "临时模型文件已清理。");
+        cleanup.hidden = false;
+      } else if (job.cleanup === "failed" || job.cleanup_pending) {
+        cleanup.textContent = words("Could not remove the temporary model weights.", "临时模型文件未能清理。");
+        cleanup.hidden = false;
+      }
+      return !job.cancelled;
+    } finally {
+      bar.hidden = metrics.hidden = true;
     }
-    return !job.cancelled;
   }
 
   async function openUploadSettings(root, api) {
@@ -296,8 +348,7 @@
       const trigger = create("summary", words("More actions ⋯", "更多操作 ⋯"), "ghost-button");
       const menuItems = create("div", "", "lora-detail-menu-item");
       menu.append(trigger, menuItems);
-      const feedback = create("p", "", "section-copy");
-      feedback.setAttribute("role", "status");
+      const transfer = makeTransferFeedback();
       if (canUpload) {
         const upload = (label, source) => {
           const button = create("button", label, "ghost-button");
@@ -305,9 +356,9 @@
             menu.open = false;
             trigger.hidden = close.disabled = true;
             try {
-              await archiveModel(api, checkpoint ? "checkpoints" : "lora", row.id, source, feedback);
+              await archiveModel(api, checkpoint ? "checkpoints" : "lora", row.id, source, transfer);
             } catch (error) {
-              feedback.textContent = error.message;
+              transfer.status.textContent = error.message;
             } finally { trigger.hidden = close.disabled = false; }
           };
           menuItems.append(button);
@@ -376,7 +427,7 @@
           raw.textContent = words("Could not read this note.", "无法读取该笔记。");
         }
       };
-      detail.replaceChildren(heading, feedback, info);
+      detail.replaceChildren(heading, transfer.box, info);
       if (row.preview_count > 1) {
         const gallery = create("div", "", "lora-catalog-gallery");
         gallery.setAttribute("role", "group");
@@ -609,10 +660,11 @@
     heading.append(create("h3", words("Add LoRA", "录入 LoRA")), close);
     close.onclick = () => dialog.close();
     let savedNote;
+    let needsRefresh = false;
     let uploadSource;
     dialog.onclose = () => {
       dialog.remove();
-      if (savedNote) void window.EverSparkLoraCatalog.mount(root, api).catch(() => {});
+      if (needsRefresh) void window.EverSparkLoraCatalog.mount(root, api).catch(() => {});
     };
 
     const mode = create("select");
@@ -669,8 +721,11 @@
     approve.type = "checkbox";
     const approval = create("label", "", "lora-catalog-toggle");
     approval.append(approve, document.createTextNode(words("Allow a similar note filename", "允许相似笔记名")));
-    const feedback = create("p", "", "section-copy");
-    feedback.setAttribute("role", "status");
+    const transfer = makeTransferFeedback();
+    const feedback = transfer.status;
+    const previewCleanup = create("p", "", "section-copy");
+    previewCleanup.setAttribute("role", "status");
+    previewCleanup.hidden = true;
     const save = create("button", words("Save to catalog", "确认入库"), "primary-button");
     save.type = "submit";
     const saveAndUpload = create("button", words("Save and upload model", "入库并上传模型"), "primary-button");
@@ -695,6 +750,23 @@
     }
     url.oninput = () => { fetchedLink = undefined; updateUploadButton(); };
 
+    function resetForm() {
+      const currentMode = mode.value;
+      form.reset();
+      mode.value = currentMode;
+      source.hidden = currentMode !== "civitai";
+      previews.replaceChildren();
+      savedNote = uploadSource = fetchedLink = undefined;
+      save.hidden = false;
+      saveAndUpload.hidden = !canUpload;
+      for (const input of form.querySelectorAll("input, select, textarea")) input.disabled = false;
+      updateUploadButton();
+    }
+
+    async function uploadSavedNote() {
+      if (await archiveModel(api, "lora", savedNote, uploadSource, transfer)) resetForm();
+    }
+
     function post(path, payload) {
       return api("/api/plugins/lora/import/" + path, {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
@@ -715,6 +787,7 @@
     lookup.onclick = async () => {
       fetchedLink = undefined;
       setBusy(true);
+      previewCleanup.hidden = transfer.cleanup.hidden = true;
       feedback.textContent = words("Loading…", "正在抓取…");
       try {
         const result = await post("civitai", {url: url.value.trim()});
@@ -754,7 +827,7 @@
       if (savedNote) {
         setBusy(true);
         try {
-          saveAndUpload.hidden = await archiveModel(api, "lora", savedNote, uploadSource, feedback);
+          await uploadSavedNote();
         } catch (error) {
           feedback.textContent = words(`Note saved. ${error.message}`, `笔记已入库。${error.message}`);
         } finally { setBusy(false); }
@@ -772,6 +845,7 @@
         return;
       }
       setBusy(true);
+      previewCleanup.hidden = transfer.cleanup.hidden = true;
       feedback.textContent = words("Saving…", "正在入库…");
       try {
         for (const file of localFiles) {
@@ -788,14 +862,20 @@
         if (wantsUpload && uploadSource === "civitai" && fetchedLink) fields.download_url = fetchedLink;
         const saved = await post("commit", {title, fields, images: selected, approve_similar: approve.checked});
         savedNote = saved.note;
+        needsRefresh = true;
+        if (saved.preview_cleanup === "done") {
+          previewCleanup.textContent = words("Temporary previews removed.", "临时预览图已清理。");
+          previewCleanup.hidden = false;
+        }
         if (!wantsUpload) {
-          dialog.close();
+          feedback.textContent = words(`Saved ${savedNote}`, `已入库 ${savedNote}`);
+          resetForm();
           return;
         }
         for (const input of form.querySelectorAll("input, select, textarea")) input.disabled = true;
         save.hidden = true;
         saveAndUpload.textContent = words("Retry model upload", "重试模型上传");
-        saveAndUpload.hidden = await archiveModel(api, "lora", savedNote, uploadSource, feedback);
+        await uploadSavedNote();
       } catch (error) {
         feedback.textContent = savedNote ? words(`Note saved. ${error.message}`, `笔记已入库。${error.message}`) : error.message;
       } finally {
@@ -805,7 +885,7 @@
     dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
     const actions = create("div", "", "lora-delete-actions");
     actions.append(save, saveAndUpload);
-    form.append(mode, source, grid, local, previews, approval, feedback, uploadHint, actions);
+    form.append(mode, source, grid, local, previews, approval, uploadHint, transfer.box, previewCleanup, actions);
     updateUploadButton();
     dialog.append(heading, form);
     root.append(dialog);
