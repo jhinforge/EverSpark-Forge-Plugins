@@ -675,17 +675,25 @@
     save.type = "submit";
     const saveAndUpload = create("button", words("Save and upload model", "入库并上传模型"), "primary-button");
     saveAndUpload.type = "submit";
-    saveAndUpload.hidden = true;
+    saveAndUpload.hidden = !canUpload;
+    const uploadHint = create("p", words("Fetch the Civitai model details to enable upload.", "先抓取 Civitai 模型资料，即可入库并上传。"), "section-copy");
+    uploadHint.id = "lora-import-upload-hint";
     let busy = false;
     let fetchedLink;
 
     function updateUploadButton() {
       const local = mode.value === "manual";
-      saveAndUpload.hidden = !canUpload || (!local && !civitaiPage.test(inputs.download_url.value.trim()));
-      saveAndUpload.textContent = local ? words("Save and upload local model", "入库并上传本地模型")
-        : words("Save and upload model", "入库并上传模型");
+      const needsLookup = canUpload && !savedNote && !local && !fetchedLink;
+      uploadHint.hidden = !needsLookup;
+      if (needsLookup) saveAndUpload.setAttribute("aria-describedby", uploadHint.id);
+      else saveAndUpload.removeAttribute("aria-describedby");
+      saveAndUpload.disabled = busy || needsLookup;
+      if (!savedNote) {
+        saveAndUpload.textContent = local ? words("Save and upload local model", "入库并上传本地模型")
+          : words("Save and upload model", "入库并上传模型");
+      }
     }
-    inputs.download_url.oninput = () => { fetchedLink = undefined; updateUploadButton(); };
+    url.oninput = () => { fetchedLink = undefined; updateUploadButton(); };
 
     function post(path, payload) {
       return api("/api/plugins/lora/import/" + path, {
@@ -694,15 +702,18 @@
     }
     function setBusy(flag) {
       busy = flag;
-      for (const button of [save, saveAndUpload, close]) button.disabled = flag;
-      for (const button of [lookup, settings, mode]) button.disabled = flag || Boolean(savedNote);
+      for (const button of [save, close]) button.disabled = flag;
+      for (const control of [lookup, settings, mode, url]) control.disabled = flag || Boolean(savedNote);
+      updateUploadButton();
     }
     mode.onchange = () => {
       source.hidden = mode.value !== "civitai";
       previews.replaceChildren();
+      fetchedLink = undefined;
       updateUploadButton();
     };
     lookup.onclick = async () => {
+      fetchedLink = undefined;
       setBusy(true);
       feedback.textContent = words("Loading…", "正在抓取…");
       try {
@@ -712,8 +723,7 @@
           if (name !== "category" || value) inputs[name].value = value;
         }
         previews.replaceChildren();
-        fetchedLink = result.model_url;
-        updateUploadButton();
+        fetchedLink = civitaiPage.test(result.model_url || "") ? result.model_url : undefined;
         result.previews.forEach((address, index) => {
           const tile = create("label");
           const image = create("img");
@@ -740,6 +750,7 @@
       event.preventDefault();
       if (busy) return;
       const wantsUpload = event.submitter === saveAndUpload;
+      if (wantsUpload && (saveAndUpload.hidden || saveAndUpload.disabled)) return;
       if (savedNote) {
         setBusy(true);
         try {
@@ -794,7 +805,7 @@
     dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
     const actions = create("div", "", "lora-delete-actions");
     actions.append(save, saveAndUpload);
-    form.append(mode, source, grid, local, previews, approval, feedback, actions);
+    form.append(mode, source, grid, local, previews, approval, feedback, uploadHint, actions);
     updateUploadButton();
     dialog.append(heading, form);
     root.append(dialog);
