@@ -20,6 +20,7 @@ MAX_TOTAL = 24 * 1024 * 1024
 FIELDS = ("lora_name", "lora_version", "download_url", "trigger_words", "category",
           "model_support", "effect", "notes")
 CIVITAI_HOSTS = {"civitai.com", "www.civitai.com", "civitai.red", "www.civitai.red"}
+RESERVED_FILENAME = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?", re.I)
 IMAGE_HOSTS = {
     "image.civitai.com", "images.civitai.com", "imagecache.civitai.com",
     "image-b2.civitai.com", "blobs-b2.civitai.com", "image.civitai.red",
@@ -65,7 +66,9 @@ def fetch_fields(url, token):
             previews.append(remote_image(url))
         except ValueError:
             continue
-    title = re.sub(r'[\\/:*?"<>|\[\]#\x00-\x1f]', "_", fields["title"]).strip(" .")[:100]
+    title = re.sub(r"[^A-Za-z ]", "", fields["title"]).strip(" ").replace(" ", "_")[:100]
+    if RESERVED_FILENAME.fullmatch(title):
+        title = ""
     return {
         "fields": {name: fields[name] for name in FIELDS}, "title": title,
         "previews": list(dict.fromkeys(previews))[:MAX_IMAGES],
@@ -77,7 +80,7 @@ def fields_for_commit(payload):
     title = payload.get("title")
     if (not isinstance(title, str) or not 0 < len(title.strip()) <= 100 or title.strip().endswith(".")
             or re.search(r'[\\/:*?"<>|\[\]#\x00-\x1f]', title)
-            or re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?", title.strip(), re.I)):
+            or RESERVED_FILENAME.fullmatch(title.strip())):
         raise ValueError("请输入有效的笔记文件名（不含 .md）。")
     title = title.strip()
     if title.lower().endswith(".md"):

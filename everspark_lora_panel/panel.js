@@ -756,6 +756,7 @@
       mode.value = currentMode;
       source.hidden = currentMode !== "civitai";
       previews.replaceChildren();
+      inputs.title.placeholder = "";
       savedNote = uploadSource = fetchedLink = undefined;
       save.hidden = false;
       saveAndUpload.hidden = !canUpload;
@@ -781,6 +782,7 @@
     mode.onchange = () => {
       source.hidden = mode.value !== "civitai";
       previews.replaceChildren();
+      inputs.title.placeholder = "";
       fetchedLink = undefined;
       updateUploadButton();
     };
@@ -792,6 +794,7 @@
       try {
         const result = await post("civitai", {url: url.value.trim()});
         inputs.title.value = result.title;
+        inputs.title.placeholder = result.title ? "" : words("Enter a filename manually", "请手动输入文件名");
         for (const [name, value] of Object.entries(result.fields)) {
           if (name !== "category" || value) inputs[name].value = value;
         }

@@ -35,11 +35,16 @@ class PanelImportTests(unittest.TestCase):
         original = (self.config["notes_dir"] / result["note"]).read_bytes()
         with self.assertRaisesRegex(ValueError, "md 已存在"):
             importer.commit(self.config, self.payload)
+        with self.assertRaisesRegex(ValueError, "md 已存在"):
+            importer.commit(self.config, {
+                **self.payload, "fields": {**self.payload["fields"], "category": "角色"},
+                "approve_similar": True,
+            })
         self.assertEqual((self.config["notes_dir"] / result["note"]).read_bytes(), original)
         self.assertEqual(list(self.config["temp_dir"].iterdir()), [])
 
     def test_civitai_fetches_requested_version_and_only_lists_supported_images(self):
-        data = {"name": "Example: style", "modelVersions": [
+        data = {"name": "中文 Example-v2: style 日本語", "modelVersions": [
             {"id": 1, "name": "old"},
             {"id": 2, "name": "new", "trainedWords": ["style"], "images": [
                 {"url": "https://image.civitai.com/example.png"}, {"url": "https://example.org/other.png"},
@@ -48,10 +53,20 @@ class PanelImportTests(unittest.TestCase):
         with patch.object(importer.civitai, "fetch_model_data", return_value=data) as request:
             result = importer.fetch_fields("https://civitai.com/models/9?modelVersionId=2", "test-key")
         request.assert_called_once_with("9", "test-key")
-        self.assertEqual(result["title"], "Example_ style")
+        self.assertEqual(result["title"], "Examplev_style")
+        self.assertEqual(result["fields"]["lora_name"], data["name"])
         self.assertEqual(result["fields"]["lora_version"], "new")
         self.assertEqual(result["previews"], ["https://image.civitai.com/example.png"])
         self.assertNotIn("test-key", str(result))
+
+    def test_civitai_leaves_filename_empty_when_no_usable_english_name_is_available(self):
+        for name in ("新模型 2026 #★", "A.U.X"):
+            with self.subTest(name=name), patch.object(
+                importer.civitai, "fetch_model_data", return_value={"name": name, "modelVersions": [{"id": 2}]},
+            ):
+                result = importer.fetch_fields("https://civitai.com/models/9", "")
+                self.assertEqual(result["title"], "")
+                self.assertEqual(result["fields"]["lora_name"], name)
 
     def test_only_follows_supported_https_preview_redirects(self):
         handler = importer.PreviewRedirect()
