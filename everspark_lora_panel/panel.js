@@ -122,6 +122,40 @@
     }
   }
 
+  async function checkMissingNotes(root, api) {
+    const label = words("Check for missing notes", "检查缺失笔记");
+    const dialog = create("dialog", "", "lora-catalog-dialog lora-delete-dialog");
+    dialog.setAttribute("aria-label", label);
+    const heading = create("div", "", "section-toolbar lora-detail-heading");
+    const close = create("button", words("Close", "关闭"), "ghost-button");
+    heading.append(create("h3", label), close);
+    close.onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    const status = create("p", words("Comparing cloud models with local notes…", "正在比对云端模型和本地笔记…"), "section-copy");
+    status.setAttribute("role", "status");
+    dialog.append(heading, status);
+    root.append(dialog);
+    dialog.showModal();
+    try {
+      const data = await api(modelApi + "missing-notes");
+      status.textContent = words(
+        `Cloud models: ${data.total} · With notes: ${data.matched} · Missing notes: ${data.missing.length}`,
+        `云端模型 ${data.total} 个 · 已有笔记 ${data.matched} 个 · 缺失笔记 ${data.missing.length} 个`,
+      );
+      const target = create("p", data.target, "section-copy");
+      target.style.overflowWrap = "anywhere";
+      dialog.append(target);
+      if (data.missing.length) {
+        const list = create("ul");
+        list.style.overflowWrap = "anywhere";
+        for (const filename of data.missing) list.append(create("li", filename));
+        dialog.append(list);
+      }
+    } catch (error) {
+      status.textContent = words(`Check failed. ${error.message}`, `检查失败。${error.message}`);
+    }
+  }
+
   async function openUploadSettings(root, api) {
     const dialog = create("dialog", "", "lora-catalog-dialog lora-catalog-import");
     const form = create("form");
@@ -922,12 +956,15 @@
       feedback.setAttribute("role", "status");
       const content = create("div");
       const operations = create("div", "", "lora-library-tabs");
+      const checkNotes = create("button", words("Check for missing notes", "检查缺失笔记"), "ghost-button");
+      checkNotes.hidden = true;
+      checkNotes.onclick = () => void checkMissingNotes(root, api);
       if (initial.can_upload_models) {
         const configure = create("button", words("Model upload settings", "模型上传设置"), "ghost-button");
         configure.onclick = () => void openUploadSettings(root, api);
         operations.append(configure);
       }
-      operations.append(rebuild);
+      operations.append(checkNotes, rebuild);
       bar.append(tabs, operations);
       root.replaceChildren(bar, feedback, content);
       let turn = 0;
@@ -935,6 +972,7 @@
       async function load(kind, supplied) {
         const ticket = ++turn;
         library = kind;
+        checkNotes.hidden = true;
         for (const [i, button] of buttons.entries()) {
           button.setAttribute("aria-pressed", String(i === (kind === "lora" ? 0 : 1)));
         }
@@ -945,6 +983,7 @@
         try {
           const data = supplied || await api(catalogUrl + "?" + new URLSearchParams({library: kind}));
           if (ticket !== turn) return;
+          checkNotes.hidden = kind !== "lora" || !data.can_check_missing_lora_notes;
           if (!data[kind + "_configured"]) {
             const settings = create("button", words("Open directory settings", "打开目录设置"), "ghost-button");
             settings.onclick = () => document.getElementById("loraPluginConfigure")?.click();
